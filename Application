@@ -171,7 +171,7 @@ class CookingRecipeOrganizerApp:
 
         # Meal planner is embedded in this application; the original
         # CookingRecipeOrganizerApp structure and methods remain in place.
-        self.meal_planner = MealPlannerPanel(meal_planner_tab)
+        self.meal_planner = MealPlannerPanel(meal_planner_tab, self)
         self.meal_planner.pack(fill=tk.BOTH, expand=True)
         self.root.protocol("WM_DELETE_WINDOW", self.close_app)
 
@@ -281,6 +281,8 @@ class CookingRecipeOrganizerApp:
             self.current_id = None
             self._save_json()
             self.refresh_recipe_list()
+            self.meal_planner.refresh_choices()
+            self.meal_planner.refresh_plans()
             self.switch_mode("view")
 
     # -------------------- Viewer Menu --------------------
@@ -509,6 +511,8 @@ class CookingRecipeOrganizerApp:
 
         self._save_json()
         self.refresh_recipe_list()
+        self.meal_planner.refresh_choices()
+        self.meal_planner.refresh_plans()
         messagebox.showinfo("Saved", f"Recipe '{title}' saved!")
         self.switch_mode("view")
 
@@ -524,7 +528,8 @@ class Database:
             CREATE TABLE IF NOT EXISTS recipes(
                 id INTEGER PRIMARY KEY, title TEXT NOT NULL,
                 calories REAL DEFAULT 0, protein REAL DEFAULT 0,
-                carbs REAL DEFAULT 0, fat REAL DEFAULT 0
+                carbs REAL DEFAULT 0, fat REAL DEFAULT 0,
+                source_recipe_id TEXT UNIQUE
             );
             CREATE TABLE IF NOT EXISTS plans(
                 id INTEGER PRIMARY KEY, plan_date TEXT NOT NULL,
@@ -533,10 +538,49 @@ class Database:
                 FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE SET NULL
             );
         """)
+        # Upgrade databases created by the older standalone planner.
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(recipes)")}
+        if "source_recipe_id" not in columns:
+            self.conn.execute("ALTER TABLE recipes ADD COLUMN source_recipe_id TEXT")
+        self.conn.commit()
+
+    def sync_from_organizer(self, organizer_recipes):
+        """Mirror Recipe Organizer records into the planner's recipe choices."""
+        active_ids = set()
+        for recipe in organizer_recipes:
+            source_id = str(recipe.get("id", ""))
+            title = recipe.get("title", "").strip()
+            if not source_id or not title:
+                continue
+            active_ids.add(source_id)
+            existing = self.conn.execute(
+                "SELECT id FROM recipes WHERE source_recipe_id=?", (source_id,)
+            ).fetchone()
+            if existing:
+                self.conn.execute(
+                    "UPDATE recipes SET title=? WHERE source_recipe_id=?",
+                    (title, source_id)
+                )
+            else:
+                self.conn.execute(
+                    """INSERT INTO recipes(title, calories, protein, carbs, fat, source_recipe_id)
+                       VALUES(?, 0, 0, 0, 0, ?)""",
+                    (title, source_id)
+                )
+
+        # Remove imported recipes that no longer exist in the organizer.
+        imported = self.conn.execute(
+            "SELECT id, source_recipe_id FROM recipes WHERE source_recipe_id IS NOT NULL"
+        ).fetchall()
+        for row in imported:
+            if row["source_recipe_id"] not in active_ids:
+                self.conn.execute("DELETE FROM recipes WHERE id=?", (row["id"],))
         self.conn.commit()
 
     def recipes(self):
-        return self.conn.execute("SELECT * FROM recipes ORDER BY title COLLATE NOCASE").fetchall()
+        return self.conn.execute(
+            "SELECT * FROM recipes WHERE source_recipe_id IS NOT NULL ORDER BY title COLLATE NOCASE"
+        ).fetchall()
 
     def recipe(self, rid):
         return self.conn.execute("SELECT * FROM recipes WHERE id=?", (rid,)).fetchone()
@@ -581,14 +625,15 @@ class Database:
 
 
 class MealPlannerPanel(ttk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, organizer):
         super().__init__(parent)
+        self.organizer = organizer
         self.db = Database()
         self.recipe_id = self.plan_id = None
         self.recipe_map = {}
         self.style_ui()
         self.build_ui()
-        self.refresh_recipes()
+        self.db.sync_from_organizer(self.organizer.recipes)
         self.refresh_plans()
 
     def style_ui(self):
@@ -603,16 +648,13 @@ class MealPlannerPanel(ttk.Frame):
     def build_ui(self):
         head = ttk.Frame(self, padding=18)
         head.pack(fill="x")
-        ttk.Label(head, text="📅  Standalone Meal Planner", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(head, text="Plan meals, manage recipes and track nutrition").pack(anchor="w")
-        self.tabs = ttk.Notebook(self)
-        self.tabs.pack(fill="both", expand=True, padx=16, pady=(0, 16))
-        self.plan_tab = ttk.Frame(self.tabs, padding=12)
-        self.rec_tab = ttk.Frame(self.tabs, padding=12)
-        self.tabs.add(self.plan_tab, text="  Weekly Planner  ")
-        self.tabs.add(self.rec_tab, text="  Manage Recipes  ")
+        ttk.Label(head, text="📅  Weekly Meal Planner", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            head, text="Plan meals using recipes saved in your Recipe Organizer."
+        ).pack(anchor="w")
+        self.plan_tab = ttk.Frame(self, padding=12)
+        self.plan_tab.pack(fill="both", expand=True, padx=16, pady=(0, 16))
         self.build_plan_tab()
-        self.build_recipe_tab()
 
     # Weekly planner
     def build_plan_tab(self):
@@ -675,6 +717,7 @@ class MealPlannerPanel(ttk.Frame):
         self.refresh_plans()
 
     def refresh_choices(self):
+        self.db.sync_from_organizer(self.organizer.recipes)
         rows = self.db.recipes()
         self.recipe_map = {f'{r["title"]} (#{r["id"]})': r["id"] for r in rows}
         self.recipe_combo["values"] = list(self.recipe_map)
@@ -715,7 +758,7 @@ class MealPlannerPanel(ttk.Frame):
             messagebox.showerror("Invalid date", "Use YYYY-MM-DD for the meal date.")
             return
         if self.choice.get() not in self.recipe_map:
-            messagebox.showwarning("Choose a recipe", "Add a recipe in Manage Recipes first.")
+            messagebox.showwarning("Choose a recipe", "Save a recipe in Recipe Organizer first.")
             return
         self.db.save_plan(d.isoformat(), self.kind.get(),
                           self.recipe_map[self.choice.get()], self.notes.get().strip(),
@@ -777,105 +820,16 @@ class MealPlannerPanel(ttk.Frame):
                             r["protein"], r["carbs"], r["fat"], r["notes"]])
         messagebox.showinfo("Exported", f"Weekly plan saved to:\n{path}")
 
-    # Recipe list needed by the planner
-    def build_recipe_tab(self):
-        left = ttk.Frame(self.rec_tab)
-        left.pack(side="left", fill="both", expand=True, padx=(0, 12))
-        right = ttk.Frame(self.rec_tab, width=280)
-        right.pack(side="right", fill="y")
-        right.pack_propagate(False)
-        ttk.Label(left, text="Recipes used in your meal plans",
-                  font=("Segoe UI", 12, "bold")).pack(anchor="w", pady=(0, 8))
-        self.recipe_tree = ttk.Treeview(left, columns=("title", "cal", "protein", "carbs", "fat"),
-                                        show="headings")
-        for c, label, width in [
-            ("title", "Recipe", 180), ("cal", "kcal", 60), ("protein", "Protein", 70),
-            ("carbs", "Carbs", 65), ("fat", "Fat", 55)
-        ]:
-            self.recipe_tree.heading(c, text=label)
-            self.recipe_tree.column(c, width=width, anchor="w")
-        self.recipe_tree.pack(fill="both", expand=True)
-        self.recipe_tree.bind("<<TreeviewSelect>>", self.select_recipe)
-        actions = ttk.Frame(left)
-        actions.pack(fill="x", pady=8)
-        ttk.Button(actions, text="New Recipe", command=self.clear_recipe).pack(side="left")
-        ttk.Button(actions, text="Delete Selected", command=self.delete_recipe).pack(side="left", padx=6)
-
-        self.recipe_title = tk.StringVar()
-        self.nutrition = {k: tk.StringVar(value="0") for k in ("calories", "protein", "carbs", "fat")}
-        ttk.Label(right, text="Recipe Details", font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(0, 8))
-        ttk.Label(right, text="Recipe name").pack(anchor="w")
-        ttk.Entry(right, textvariable=self.recipe_title).pack(fill="x", pady=(2, 8))
-        for key, label in [("calories", "Calories (kcal)"), ("protein", "Protein (g)"),
-                           ("carbs", "Carbohydrates (g)"), ("fat", "Fat (g)")]:
-            ttk.Label(right, text=label).pack(anchor="w")
-            ttk.Entry(right, textvariable=self.nutrition[key]).pack(fill="x", pady=(2, 7))
-        ttk.Button(right, text="Save Recipe", style="Accent.TButton",
-                   command=self.save_recipe).pack(fill="x", pady=8)
-        ttk.Label(right, text="Nutrition values are per serving.",
-                  wraplength=260).pack(anchor="w")
-
-    def refresh_recipes(self):
-        for item in self.recipe_tree.get_children():
-            self.recipe_tree.delete(item)
-        for r in self.db.recipes():
-            self.recipe_tree.insert("", "end", iid=str(r["id"]), values=(
-                r["title"], r["calories"], r["protein"], r["carbs"], r["fat"]
-            ))
-        self.refresh_choices()
-
-    def select_recipe(self, _event=None):
-        sel = self.recipe_tree.selection()
-        if not sel:
-            return
-        self.recipe_id = int(sel[0])
-        r = self.db.recipe(self.recipe_id)
-        self.recipe_title.set(r["title"])
-        for k in self.nutrition:
-            self.nutrition[k].set(str(r[k]))
-
-    def clear_recipe(self):
-        self.recipe_id = None
-        self.recipe_title.set("")
-        for v in self.nutrition.values():
-            v.set("0")
-        self.recipe_tree.selection_remove(self.recipe_tree.selection())
-
-    def save_recipe(self):
-        title = self.recipe_title.get().strip()
-        if not title:
-            messagebox.showwarning("Missing name", "Enter a recipe name.")
-            return
-        try:
-            n = {k: float(v.get() or 0) for k, v in self.nutrition.items()}
-            if any(v < 0 for v in n.values()):
-                raise ValueError
-        except ValueError:
-            messagebox.showerror("Invalid nutrition", "Enter non-negative numbers for nutrition.")
-            return
-        self.db.save_recipe(title, n, self.recipe_id)
-        self.clear_recipe()
-        self.refresh_recipes()
-        self.refresh_plans()
-        messagebox.showinfo("Saved", f'"{title}" has been saved.')
-
-    def delete_recipe(self):
-        if not self.recipe_id:
-            messagebox.showinfo("Select a recipe", "Select a recipe to delete.")
-            return
-        r = self.db.recipe(self.recipe_id)
-        if messagebox.askyesno("Delete recipe", f'Delete "{r["title"]}"?'):
-            self.db.delete_recipe(self.recipe_id)
-            self.clear_recipe()
-            self.refresh_recipes()
-            self.refresh_plans()
-
     def close(self):
         self.db.conn.close()
         self.destroy()
 
 
 
+if __name__ == "__main__":
+    root = tk.Tk()
+    CookingRecipeOrganizerApp(root)
+    root.mainloop()
 if __name__ == "__main__":
     root = tk.Tk()
     CookingRecipeOrganizerApp(root)
