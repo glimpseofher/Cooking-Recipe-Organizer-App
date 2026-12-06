@@ -131,7 +131,7 @@ class CookingRecipeOrganizerApp:
     # -------------------- Main Layout --------------------
 
     def _build_ui(self):
-        # Main tabs: the original recipe organizer and the integrated meal planner.
+        # Main tabs
         self.main_tabs = ttk.Notebook(self.root)
         self.main_tabs.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
@@ -169,8 +169,6 @@ class CookingRecipeOrganizerApp:
         self._build_viewer(self.view_frame)
         self._build_editor(self.edit_frame)
 
-        # Meal planner is embedded in this application; the original
-        # CookingRecipeOrganizerApp structure and methods remain in place.
         self.meal_planner = MealPlannerPanel(meal_planner_tab, self)
         self.meal_planner.pack(fill=tk.BOTH, expand=True)
         self.root.protocol("WM_DELETE_WINDOW", self.close_app)
@@ -527,8 +525,6 @@ class Database:
         self.conn.executescript("""
             CREATE TABLE IF NOT EXISTS recipes(
                 id INTEGER PRIMARY KEY, title TEXT NOT NULL,
-                calories REAL DEFAULT 0, protein REAL DEFAULT 0,
-                carbs REAL DEFAULT 0, fat REAL DEFAULT 0,
                 source_recipe_id TEXT UNIQUE
             );
             CREATE TABLE IF NOT EXISTS plans(
@@ -538,7 +534,6 @@ class Database:
                 FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE SET NULL
             );
         """)
-        # Upgrade databases created by the older standalone planner.
         columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(recipes)")}
         if "source_recipe_id" not in columns:
             self.conn.execute("ALTER TABLE recipes ADD COLUMN source_recipe_id TEXT")
@@ -563,12 +558,11 @@ class Database:
                 )
             else:
                 self.conn.execute(
-                    """INSERT INTO recipes(title, calories, protein, carbs, fat, source_recipe_id)
-                       VALUES(?, 0, 0, 0, 0, ?)""",
+                    """INSERT INTO recipes(title, source_recipe_id)
+                       VALUES(?, ?)""",
                     (title, source_id)
                 )
 
-        # Remove imported recipes that no longer exist in the organizer.
         imported = self.conn.execute(
             "SELECT id, source_recipe_id FROM recipes WHERE source_recipe_id IS NOT NULL"
         ).fetchall()
@@ -585,24 +579,13 @@ class Database:
     def recipe(self, rid):
         return self.conn.execute("SELECT * FROM recipes WHERE id=?", (rid,)).fetchone()
 
-    def save_recipe(self, title, nutrition, rid=None):
-        vals = (title, nutrition["calories"], nutrition["protein"],
-                nutrition["carbs"], nutrition["fat"])
-        if rid:
-            self.conn.execute("""UPDATE recipes SET title=?,calories=?,protein=?,
-                carbs=?,fat=? WHERE id=?""", vals + (rid,))
-        else:
-            self.conn.execute("""INSERT INTO recipes(title,calories,protein,carbs,fat)
-                VALUES(?,?,?,?,?)""", vals)
-        self.conn.commit()
-
     def delete_recipe(self, rid):
         self.conn.execute("DELETE FROM recipes WHERE id=?", (rid,))
         self.conn.commit()
 
     def plans(self, start, end):
         return self.conn.execute("""
-            SELECT p.*,r.title,r.calories,r.protein,r.carbs,r.fat
+            SELECT p.*,r.title
             FROM plans p LEFT JOIN recipes r ON r.id=p.recipe_id
             WHERE p.plan_date BETWEEN ? AND ?
             ORDER BY p.plan_date,
@@ -638,8 +621,6 @@ class MealPlannerPanel(ttk.Frame):
 
     def style_ui(self):
         s = ttk.Style(self)
-        # Use the normal system theme and default widget colours.
-        # Keep only simple font and spacing adjustments.
         s.configure("Title.TLabel", font=("Segoe UI", 14, "bold"))
         s.configure("TButton", padding=4)
         s.configure("Treeview", rowheight=24, font=("Segoe UI", 9))
@@ -692,12 +673,11 @@ class MealPlannerPanel(ttk.Frame):
                                         style="Accent.TButton", command=self.save_plan)
         self.save_plan_btn.grid(row=1, column=4, padx=4)
 
-        cols = ("date", "day", "meal", "recipe", "cal", "protein", "carbs", "fat", "notes")
+        cols = ("date", "day", "meal", "recipe", "notes")
         self.plan_tree = ttk.Treeview(self.plan_tab, columns=cols, show="headings")
         for col, label, width in [
             ("date", "Date", 90), ("day", "Day", 85), ("meal", "Meal", 90),
-            ("recipe", "Recipe", 160), ("cal", "kcal", 60), ("protein", "Protein", 70),
-            ("carbs", "Carbs", 65), ("fat", "Fat", 55), ("notes", "Notes", 150)
+            ("recipe", "Recipe", 300), ("notes", "Notes", 300)
         ]:
             self.plan_tree.heading(col, text=label)
             self.plan_tree.column(col, width=width, anchor="w")
@@ -708,8 +688,6 @@ class MealPlannerPanel(ttk.Frame):
         ttk.Button(foot, text="Clear Form", command=self.clear_plan).pack(side="left")
         ttk.Button(foot, text="Delete Selected", command=self.delete_plan).pack(side="left", padx=6)
         ttk.Button(foot, text="Export Weekly Plan", command=self.export_plan).pack(side="right")
-        self.summary = ttk.Label(self.plan_tab, text="Weekly nutrition totals: 0 kcal")
-        self.summary.pack(anchor="w")
 
     def this_week(self):
         d = date.today()
@@ -734,21 +712,12 @@ class MealPlannerPanel(ttk.Frame):
         end = start + timedelta(days=6)
         for item in self.plan_tree.get_children():
             self.plan_tree.delete(item)
-        totals = dict(calories=0, protein=0, carbs=0, fat=0)
         for r in self.db.plans(start.isoformat(), end.isoformat()):
             d = date.fromisoformat(r["plan_date"])
             self.plan_tree.insert("", "end", iid=str(r["id"]), values=(
                 r["plan_date"], d.strftime("%A"), r["meal_type"],
-                r["title"] or "(recipe deleted)", r["calories"] or 0,
-                r["protein"] or 0, r["carbs"] or 0, r["fat"] or 0, r["notes"]
+                r["title"] or "(recipe deleted)", r["notes"]
             ))
-            for k in totals:
-                totals[k] += float(r[k] or 0)
-        self.summary.config(text=(
-            f'Weekly nutrition totals: {totals["calories"]:.0f} kcal | '
-            f'Protein {totals["protein"]:.1f} g | Carbs {totals["carbs"]:.1f} g | '
-            f'Fat {totals["fat"]:.1f} g'
-        ))
         self.refresh_choices()
 
     def save_plan(self):
@@ -813,11 +782,9 @@ class MealPlannerPanel(ttk.Frame):
             return
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
-            w.writerow(["Date", "Meal", "Recipe", "Calories", "Protein (g)",
-                        "Carbs (g)", "Fat (g)", "Notes"])
+            w.writerow(["Date", "Meal", "Recipe", "Notes"])
             for r in rows:
-                w.writerow([r["plan_date"], r["meal_type"], r["title"], r["calories"],
-                            r["protein"], r["carbs"], r["fat"], r["notes"]])
+                w.writerow([r["plan_date"], r["meal_type"], r["title"], r["notes"]])
         messagebox.showinfo("Exported", f"Weekly plan saved to:\n{path}")
 
     def close(self):
@@ -826,10 +793,6 @@ class MealPlannerPanel(ttk.Frame):
 
 
 
-if __name__ == "__main__":
-    root = tk.Tk()
-    CookingRecipeOrganizerApp(root)
-    root.mainloop()
 if __name__ == "__main__":
     root = tk.Tk()
     CookingRecipeOrganizerApp(root)
