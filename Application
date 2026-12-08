@@ -2,13 +2,11 @@ import json
 import os
 import shutil
 import uuid
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-
 import csv
 import sqlite3
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
 from datetime import date, timedelta
-from pathlib import Path
 
 #this is for it to look high res from here to there
 import ctypes
@@ -24,9 +22,10 @@ try:
 except ImportError:
     HAS_PIL = False
 
+
 DATA_FILE = "recipes_data.json"
 IMAGE_DIR = "recipe_images"
-DB = "meal_planner.db"
+DB_FILE = "meal_planner.db"
 MEALS = ["Breakfast", "Lunch", "Dinner"]
 CATEGORIES = [
     "Breakfast", "Lunch", "Dinner", "Appetizer",
@@ -34,27 +33,37 @@ CATEGORIES = [
 ]
 
 
+def remove_photo_tag(text):
+    # remove  the [Photo] tag
+    if text.endswith(" [Photo]"):
+        return text[:-len(" [Photo]")]
+    return text
+
+
 class CookingRecipeOrganizerApp:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root):
         self.root = root
         self.root.title("Cooking Recipe Organizer App")
         self.root.geometry("1100x740")
         self.root.minsize(920, 620)
-        os.makedirs(IMAGE_DIR, exist_ok=True)
 
-        self.recipes = self._load_json()
+        # make the image folder if it does not exist yet
+        if not os.path.exists(IMAGE_DIR):
+            os.makedirs(IMAGE_DIR)
+
+        self.recipes = self.load_json()
         self.filtered_recipes = []
         self.current_id = None
         self.mode = "view"
 
-        # Editor step tracking
-        self.step_photos = []  # Parallel list of image paths for steps_listbox
+        # keep track of the steps in the editor
+        self.step_photos = []  # same order as the steps listbox
         self.selected_step_idx = None
         self.pending_photo = ""
-        self.image_refs = []   # Prevents Tkinter garbage collection
+        self.image_refs = []  # stops tkinter from deleting the images
 
-        self._setup_styles()
-        self._build_ui()
+        self.setup_styles()
+        self.build_ui()
         self.refresh_recipe_list()
 
         if self.filtered_recipes:
@@ -63,9 +72,9 @@ class CookingRecipeOrganizerApp:
         else:
             self.switch_mode("view")
 
-    # -------------------- Setup & UI Helpers --------------------
+    # ---------- setup and helper functions ----------
 
-    def _setup_styles(self):
+    def setup_styles(self):
         style = ttk.Style()
         if "clam" in style.theme_names():
             style.theme_use("clam")
@@ -75,46 +84,57 @@ class CookingRecipeOrganizerApp:
         style.configure("Meta.TLabel", font=("Segoe UI", 10, "italic"), foreground="#555")
         style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"))
 
-    def _make_listbox(self, parent, height=None, expand=True):
-        """Creates a Listbox with an attached vertical scrollbar."""
+    def make_listbox(self, parent, height=None, expand=True):
+        # creates a listbox with a scrollbar next to it
         wrap = ttk.Frame(parent)
-        wrap.pack(fill=tk.BOTH if expand else tk.X, expand=expand, pady=(0, 6))
-        sb = ttk.Scrollbar(wrap, orient=tk.VERTICAL)
-        lb = tk.Listbox(
-            wrap, height=height, yscrollcommand=sb.set,
-            font=("Segoe UI", 9 if height else 10), exportselection=False
-        )
-        sb.config(command=lb.yview)
-        lb.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        sb.pack(side=tk.RIGHT, fill=tk.Y)
-        return lb
+        if expand:
+            wrap.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+        else:
+            wrap.pack(fill=tk.X, pady=(0, 6))
 
-    def _add_btn_row(self, parent, buttons):
-        """Creates a horizontal row of evenly expanded buttons."""
+        scrollbar = ttk.Scrollbar(wrap, orient=tk.VERTICAL)
+        if height:
+            font_size = 9
+        else:
+            font_size = 10
+        listbox = tk.Listbox(wrap, height=height, yscrollcommand=scrollbar.set,
+                             font=("Segoe UI", font_size), exportselection=False)
+        scrollbar.config(command=listbox.yview)
+        listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        return listbox
+
+    def add_button_row(self, parent, buttons):
+        # puts a row of buttons side by side
         row = ttk.Frame(parent)
         row.pack(fill=tk.X)
         for text, cmd in buttons:
-            ttk.Button(row, text=text, command=cmd).pack(
-                side=tk.LEFT, fill=tk.X, expand=True, padx=2
-            )
+            btn = ttk.Button(row, text=text, command=cmd)
+            btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
 
-    # -------------------- Data Persistence --------------------
+    # ---------- saving and loading ----------
 
-    def _load_json(self) -> list:
+    def load_json(self):
         try:
-            with open(DATA_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            f = open(DATA_FILE, "r", encoding="utf-8")
+            data = json.load(f)
+            f.close()
+            return data
+        except (IOError, OSError, ValueError):
             return []
 
-    def _save_json(self):
-        with open(DATA_FILE, "w", encoding="utf-8") as f:
-            json.dump(self.recipes, f, indent=2, ensure_ascii=False)
+    def save_json(self):
+        f = open(DATA_FILE, "w", encoding="utf-8")
+        json.dump(self.recipes, f, indent=2, ensure_ascii=False)
+        f.close()
 
-    def _get_current_recipe(self):
-        return next((r for r in self.recipes if r["id"] == self.current_id), None)
+    def get_current_recipe(self):
+        for r in self.recipes:
+            if r["id"] == self.current_id:
+                return r
+        return None
 
-    def _load_tk_image(self, path: str, max_size: tuple):
+    def load_tk_image(self, path, max_size):
         if not path or not os.path.exists(path):
             return None
         try:
@@ -124,14 +144,16 @@ class CookingRecipeOrganizerApp:
                 return ImageTk.PhotoImage(img)
             tk_img = tk.PhotoImage(file=path)
             factor = max(tk_img.width() // max_size[0], tk_img.height() // max_size[1], 1)
-            return tk_img.subsample(factor, factor) if factor > 1 else tk_img
+            if factor > 1:
+                return tk_img.subsample(factor, factor)
+            return tk_img
         except Exception:
             return None
 
-    # -------------------- Main Layout --------------------
+    # ---------- main layout ----------
 
-    def _build_ui(self):
-        # Main tabs
+    def build_ui(self):
+        # the two main tabs
         self.main_tabs = ttk.Notebook(self.root)
         self.main_tabs.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
@@ -143,12 +165,12 @@ class CookingRecipeOrganizerApp:
         pane = ttk.PanedWindow(organizer_tab, orient=tk.HORIZONTAL)
         pane.pack(fill=tk.BOTH, expand=True)
 
-        # Left Sidebar
+        # left side
         sidebar = ttk.Frame(pane, padding=10)
         pane.add(sidebar, weight=1)
-        self._build_sidebar(sidebar)
+        self.build_sidebar(sidebar)
 
-        # Right Content Area
+        # right side
         right = ttk.Frame(pane, padding=10)
         pane.add(right, weight=3)
 
@@ -156,22 +178,26 @@ class CookingRecipeOrganizerApp:
         nav.pack(fill=tk.X, pady=(0, 8))
         self.header_lbl = ttk.Label(nav, text="Recipe Viewer", style="Header.TLabel")
         self.header_lbl.pack(side=tk.LEFT)
-        self.mode_btn = ttk.Button(
-            nav, style="Accent.TButton",
-            command=lambda: self.switch_mode("edit" if self.mode == "view" else "view")
-        )
+        self.mode_btn = ttk.Button(nav, style="Accent.TButton", command=self.toggle_mode)
         self.mode_btn.pack(side=tk.RIGHT)
 
         ttk.Separator(right, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 10))
 
         self.view_frame = ttk.Frame(right)
         self.edit_frame = ttk.Frame(right)
-        self._build_viewer(self.view_frame)
-        self._build_editor(self.edit_frame)
+        self.build_viewer(self.view_frame)
+        self.build_editor(self.edit_frame)
 
         self.meal_planner = MealPlannerPanel(meal_planner_tab, self)
         self.meal_planner.pack(fill=tk.BOTH, expand=True)
+
         self.root.protocol("WM_DELETE_WINDOW", self.close_app)
+
+    def toggle_mode(self):
+        if self.mode == "view":
+            self.switch_mode("edit")
+        else:
+            self.switch_mode("view")
 
     def close_app(self):
         try:
@@ -180,69 +206,85 @@ class CookingRecipeOrganizerApp:
             pass
         self.root.destroy()
 
-    def switch_mode(self, mode: str):
+    def switch_mode(self, mode):
         self.mode = mode
         self.view_frame.pack_forget()
         self.edit_frame.pack_forget()
 
-        recipe = self._get_current_recipe()
+        recipe = self.get_current_recipe()
         if mode == "view":
-            self._render_viewer(recipe)
+            self.render_viewer(recipe)
             self.view_frame.pack(fill=tk.BOTH, expand=True)
             self.header_lbl.config(text="Recipe Viewer")
-            self.mode_btn.config(text="Switch to Edit Menu" if recipe else "Create / Edit Recipe")
+            if recipe:
+                self.mode_btn.config(text="Switch to Edit Menu")
+            else:
+                self.mode_btn.config(text="Create / Edit Recipe")
         else:
-            title = recipe["title"] if recipe else "New Recipe"
-            self.header_lbl.config(text=f"Recipe Editor — {title}")
+            if recipe:
+                title = recipe["title"]
+            else:
+                title = "New Recipe"
+            self.header_lbl.config(text="Recipe Editor - " + title)
             self.edit_frame.pack(fill=tk.BOTH, expand=True)
             self.mode_btn.config(text="Switch to View Menu")
 
-    # -------------------- Sidebar --------------------
+    # ---------- sidebar ----------
 
-    def _build_sidebar(self, parent):
+    def build_sidebar(self, parent):
         ttk.Label(parent, text="My Cookbook", style="Header.TLabel").pack(anchor=tk.W, pady=(0, 8))
 
         ttk.Label(parent, text="Search:").pack(anchor=tk.W)
         self.search_var = tk.StringVar()
-        self.search_var.trace_add("write", lambda *_: self.refresh_recipe_list())
+        self.search_var.trace_add("write", lambda *args: self.refresh_recipe_list())
         ttk.Entry(parent, textvariable=self.search_var).pack(fill=tk.X, pady=(2, 8))
 
         ttk.Label(parent, text="Category:").pack(anchor=tk.W)
         self.filter_cat_var = tk.StringVar(value="All")
-        cb = ttk.Combobox(parent, textvariable=self.filter_cat_var, values=["All"] + CATEGORIES, state="readonly")
+        cb = ttk.Combobox(parent, textvariable=self.filter_cat_var,
+                          values=["All"] + CATEGORIES, state="readonly")
         cb.pack(fill=tk.X, pady=(2, 8))
-        cb.bind("<<ComboboxSelected>>", lambda _: self.refresh_recipe_list())
+        cb.bind("<<ComboboxSelected>>", lambda event: self.refresh_recipe_list())
 
-        self.recipe_listbox = self._make_listbox(parent)
+        self.recipe_listbox = self.make_listbox(parent)
         self.recipe_listbox.bind("<<ListboxSelect>>", self.on_select_recipe)
-        self._add_btn_row(parent, [("+ New Recipe", self.start_new_recipe), ("Delete", self.delete_recipe)])
+        self.add_button_row(parent, [("+ New Recipe", self.start_new_recipe),
+                                     ("Delete", self.delete_recipe)])
 
     def refresh_recipe_list(self):
         query = self.search_var.get().strip().lower()
         cat = self.filter_cat_var.get()
 
-        self.filtered_recipes.clear()
+        self.filtered_recipes = []
         self.recipe_listbox.delete(0, tk.END)
 
         for r in self.recipes:
             if cat != "All" and r.get("category") != cat:
                 continue
-            blob = f"{r['title']} {r.get('category','')} {' '.join(r.get('tags',[]))} {' '.join(r.get('ingredients',[]))}".lower()
-            if query and query not in blob:
+
+            # put all the searchable text into one string
+            text = r["title"] + " " + r.get("category", "") + " "
+            text = text + " ".join(r.get("tags", [])) + " "
+            text = text + " ".join(r.get("ingredients", []))
+            text = text.lower()
+
+            if query and query not in text:
                 continue
 
             self.filtered_recipes.append(r)
-            tags = f" [{', '.join(r['tags'][:2])}]" if r.get("tags") else ""
-            self.recipe_listbox.insert(tk.END, f"{r['title']} ({r.get('category', 'Other')}){tags}")
+            tags = ""
+            if r.get("tags"):
+                tags = " [" + ", ".join(r["tags"][:2]) + "]"
+            self.recipe_listbox.insert(tk.END, r["title"] + " (" + r.get("category", "Other") + ")" + tags)
 
-    def on_select_recipe(self, _event=None):
+    def on_select_recipe(self, event=None):
         sel = self.recipe_listbox.curselection()
         if not sel:
             return
         recipe = self.filtered_recipes[sel[0]]
         self.current_id = recipe["id"]
 
-        # Populate editor fields
+        # fill in the editor boxes
         self.title_var.set(recipe.get("title", ""))
         self.cat_var.set(recipe.get("category", "Dinner"))
         self.tags_var.set(", ".join(recipe.get("tags", [])))
@@ -251,58 +293,70 @@ class CookingRecipeOrganizerApp:
         for item in recipe.get("ingredients", []):
             self.ing_listbox.insert(tk.END, item)
 
-        self.step_photos.clear()
+        self.step_photos = []
         self.steps_listbox.delete(0, tk.END)
         for step in recipe.get("steps", []):
-            self._insert_step_row(step["instruction"], step.get("photo", ""))
+            self.insert_step_row(step["instruction"], step.get("photo", ""))
 
-        self._clear_step_form()
+        self.clear_step_form()
         self.switch_mode("view")
 
     def start_new_recipe(self):
         self.recipe_listbox.selection_clear(0, tk.END)
         self.current_id = None
-        for var in (self.title_var, self.tags_var, self.ing_var):
-            var.set("")
+        self.title_var.set("")
+        self.tags_var.set("")
+        self.ing_var.set("")
         self.cat_var.set("Dinner")
         self.ing_listbox.delete(0, tk.END)
         self.steps_listbox.delete(0, tk.END)
-        self.step_photos.clear()
-        self._clear_step_form()
+        self.step_photos = []
+        self.clear_step_form()
         self.switch_mode("edit")
 
     def delete_recipe(self):
         if not self.current_id:
-            return messagebox.showinfo("Delete", "Select a saved recipe first.")
+            messagebox.showinfo("Delete", "Select a saved recipe first.")
+            return
         if messagebox.askyesno("Confirm Delete", "Delete this recipe permanently?"):
-            self.recipes = [r for r in self.recipes if r["id"] != self.current_id]
+            new_list = []
+            for r in self.recipes:
+                if r["id"] != self.current_id:
+                    new_list.append(r)
+            self.recipes = new_list
             self.current_id = None
-            self._save_json()
+            self.save_json()
             self.refresh_recipe_list()
             self.meal_planner.refresh_choices()
             self.meal_planner.refresh_plans()
             self.switch_mode("view")
 
-    # -------------------- Viewer Menu --------------------
+    # ---------- viewer ----------
 
-    def _build_viewer(self, parent):
+    def build_viewer(self, parent):
         self.canvas = tk.Canvas(parent, highlightthickness=0)
-        sb = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        scrollbar = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.view_inner = ttk.Frame(self.canvas, padding=(6, 4, 16, 20))
         win_id = self.canvas.create_window((0, 0), window=self.view_inner, anchor=tk.NW)
 
-        self.view_inner.bind("<Configure>", lambda _: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.view_inner.bind("<Configure>", self.update_scroll_region)
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfig(win_id, width=e.width))
-        self.canvas.bind_all("<MouseWheel>", lambda e: self.canvas.yview_scroll(int(-e.delta / 120), "units"))
+        self.canvas.bind_all("<MouseWheel>", self.on_mousewheel)
 
-    def _render_viewer(self, recipe):
+    def update_scroll_region(self, event):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def on_mousewheel(self, event):
+        self.canvas.yview_scroll(int(-event.delta / 120), "units")
+
+    def render_viewer(self, recipe):
         for w in self.view_inner.winfo_children():
             w.destroy()
-        self.image_refs.clear()
+        self.image_refs = []
         self.canvas.yview_moveto(0)
 
         if not recipe:
@@ -310,51 +364,71 @@ class CookingRecipeOrganizerApp:
             box.pack(fill=tk.BOTH, expand=True)
             ttk.Label(box, text="No Recipe Selected", style="Header.TLabel").pack(pady=(40, 8))
             ttk.Label(box, text="Select a recipe from the left or create a new one.").pack(pady=(0, 16))
-            ttk.Button(box, text="+ Create New Recipe", style="Accent.TButton", command=self.start_new_recipe).pack()
+            ttk.Button(box, text="+ Create New Recipe", style="Accent.TButton",
+                       command=self.start_new_recipe).pack()
             return
 
-        ttk.Label(self.view_inner, text=recipe["title"], style="RecipeTitle.TLabel", wraplength=660).pack(anchor=tk.W)
-        tags = f"   |   Tags: {', '.join(recipe['tags'])}" if recipe.get("tags") else ""
-        ttk.Label(self.view_inner, text=f"Category: {recipe.get('category', 'Other')}{tags}", style="Meta.TLabel").pack(anchor=tk.W, pady=(2, 14))
+        ttk.Label(self.view_inner, text=recipe["title"], style="RecipeTitle.TLabel",
+                  wraplength=660).pack(anchor=tk.W)
 
+        tags = ""
+        if recipe.get("tags"):
+            tags = "   |   Tags: " + ", ".join(recipe["tags"])
+        category = recipe.get("category", "Other")
+        ttk.Label(self.view_inner, text="Category: " + category + tags,
+                  style="Meta.TLabel").pack(anchor=tk.W, pady=(2, 14))
+
+        # ingredients box
         ing_card = ttk.LabelFrame(self.view_inner, text="Ingredients", padding=12)
         ing_card.pack(fill=tk.X, pady=(0, 16))
         for item in recipe.get("ingredients", []):
-            ttk.Label(ing_card, text=f"•  {item}", wraplength=640).pack(anchor=tk.W, pady=2)
+            ttk.Label(ing_card, text="•  " + item, wraplength=640).pack(anchor=tk.W, pady=2)
 
-        ttk.Label(self.view_inner, text="Step-by-Step Instructions", style="Section.TLabel").pack(anchor=tk.W, pady=(0, 8))
-        for i, step in enumerate(recipe.get("steps", []), 1):
-            card = ttk.LabelFrame(self.view_inner, text=f"Step {i}", padding=12)
+        ttk.Label(self.view_inner, text="Step-by-Step Instructions",
+                  style="Section.TLabel").pack(anchor=tk.W, pady=(0, 8))
+
+        step_number = 1
+        for step in recipe.get("steps", []):
+            card = ttk.LabelFrame(self.view_inner, text="Step " + str(step_number), padding=12)
             card.pack(fill=tk.X, pady=(0, 10))
-            ttk.Label(card, text=step["instruction"], wraplength=640, justify=tk.LEFT).pack(anchor=tk.W)
+            ttk.Label(card, text=step["instruction"], wraplength=640,
+                      justify=tk.LEFT).pack(anchor=tk.W)
 
-            if img := self._load_tk_image(step.get("photo", ""), (420, 260)):
+            img = self.load_tk_image(step.get("photo", ""), (420, 260))
+            if img:
                 self.image_refs.append(img)
                 ttk.Label(card, image=img).pack(anchor=tk.W, pady=(10, 0))
+            step_number += 1
 
-    # -------------------- Editor Menu --------------------
+    # ---------- editor ----------
 
-    def _build_editor(self, parent):
+    def build_editor(self, parent):
         top = ttk.Frame(parent)
         top.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(top, text="Edit recipe details and click Save:", style="Meta.TLabel").pack(side=tk.LEFT)
-        ttk.Button(top, text="Save & View Recipe", style="Accent.TButton", command=self.save_recipe).pack(side=tk.RIGHT)
+        ttk.Label(top, text="Edit recipe details and click Save:",
+                  style="Meta.TLabel").pack(side=tk.LEFT)
+        ttk.Button(top, text="Save & View Recipe", style="Accent.TButton",
+                   command=self.save_recipe).pack(side=tk.RIGHT)
 
-        # 1. Details
+        # 1. details
         meta = ttk.LabelFrame(parent, text="1. Recipe Details", padding=10)
         meta.pack(fill=tk.X, pady=(0, 8))
         meta.columnconfigure(1, weight=2)
         meta.columnconfigure(3, weight=1)
 
-        self.title_var, self.cat_var, self.tags_var = tk.StringVar(), tk.StringVar(value="Dinner"), tk.StringVar()
+        self.title_var = tk.StringVar()
+        self.cat_var = tk.StringVar(value="Dinner")
+        self.tags_var = tk.StringVar()
+
         ttk.Label(meta, text="Title:*").grid(row=0, column=0, sticky=tk.W, padx=(0, 6))
         ttk.Entry(meta, textvariable=self.title_var).grid(row=0, column=1, sticky=tk.EW, padx=(0, 12))
         ttk.Label(meta, text="Category:").grid(row=0, column=2, sticky=tk.W, padx=(0, 6))
         ttk.Combobox(meta, textvariable=self.cat_var, values=CATEGORIES).grid(row=0, column=3, sticky=tk.EW)
         ttk.Label(meta, text="Tags:").grid(row=1, column=0, sticky=tk.W, pady=(6, 0))
-        ttk.Entry(meta, textvariable=self.tags_var).grid(row=1, column=1, columnspan=3, sticky=tk.EW, pady=(6, 0))
+        ttk.Entry(meta, textvariable=self.tags_var).grid(row=1, column=1, columnspan=3,
+                                                         sticky=tk.EW, pady=(6, 0))
 
-        # 2. Ingredients
+        # 2. ingredients
         ing = ttk.LabelFrame(parent, text="2. Ingredients", padding=10)
         ing.pack(fill=tk.X, pady=(0, 8))
         row = ttk.Frame(ing)
@@ -363,121 +437,156 @@ class CookingRecipeOrganizerApp:
         self.ing_var = tk.StringVar()
         entry = ttk.Entry(row, textvariable=self.ing_var)
         entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
-        entry.bind("<Return>", lambda _: self._add_ingredient())
-        ttk.Button(row, text="Add", command=self._add_ingredient).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(row, text="Remove", command=lambda: self._delete_selected(self.ing_listbox)).pack(side=tk.LEFT)
-        self.ing_listbox = self._make_listbox(ing, height=4, expand=False)
+        entry.bind("<Return>", lambda event: self.add_ingredient())
+        ttk.Button(row, text="Add", command=self.add_ingredient).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(row, text="Remove",
+                   command=lambda: self.delete_selected(self.ing_listbox)).pack(side=tk.LEFT)
+        self.ing_listbox = self.make_listbox(ing, height=4, expand=False)
 
-        # 3. Steps & Photos
+        # 3. steps and photos
         steps = ttk.LabelFrame(parent, text="3. Steps & Photos", padding=10)
         steps.pack(fill=tk.BOTH, expand=True)
-        steps.columnconfigure((0, 1), weight=1)
+        steps.columnconfigure(0, weight=1)
+        steps.columnconfigure(1, weight=1)
         steps.rowconfigure(0, weight=1)
 
         left = ttk.Frame(steps)
         left.grid(row=0, column=0, sticky=tk.NSEW, padx=(0, 10))
-        self.steps_listbox = self._make_listbox(left)
-        self.steps_listbox.bind("<<ListboxSelect>>", self._on_select_step)
-        self._add_btn_row(left, [("Up", lambda: self._move_step(-1)), ("Down", lambda: self._move_step(1)), ("Remove", self._remove_step)])
+        self.steps_listbox = self.make_listbox(left)
+        self.steps_listbox.bind("<<ListboxSelect>>", self.on_select_step)
+        self.add_button_row(left, [("Up", lambda: self.move_step(-1)),
+                                   ("Down", lambda: self.move_step(1)),
+                                   ("Remove", self.remove_step)])
 
         right = ttk.Frame(steps)
         right.grid(row=0, column=1, sticky=tk.NSEW)
         self.step_text = tk.Text(right, height=4, wrap=tk.WORD, font=("Segoe UI", 9))
         self.step_text.pack(fill=tk.X, pady=(0, 6))
 
-        self._add_btn_row(right, [("Attach Photo...", self._attach_photo), ("Clear Photo", lambda: self._set_photo(""))])
-        self.photo_lbl = ttk.Label(right, text="[Step Photo Preview]", anchor=tk.CENTER, relief=tk.GROOVE)
+        self.add_button_row(right, [("Attach Photo...", self.attach_photo),
+                                    ("Clear Photo", lambda: self.set_photo(""))])
+        self.photo_lbl = ttk.Label(right, text="[Step Photo Preview]",
+                                   anchor=tk.CENTER, relief=tk.GROOVE)
         self.photo_lbl.pack(fill=tk.BOTH, expand=True, pady=6)
-        self._add_btn_row(right, [("+ Add New Step", lambda: self._save_step(False)), ("Update Selected", lambda: self._save_step(True))])
+        self.add_button_row(right, [("+ Add New Step", lambda: self.save_step(False)),
+                                    ("Update Selected", lambda: self.save_step(True))])
 
-    # -------------------- Editor Logic --------------------
+    # ---------- editor logic ----------
 
-    def _add_ingredient(self):
-        if item := self.ing_var.get().strip():
+    def add_ingredient(self):
+        item = self.ing_var.get().strip()
+        if item:
             self.ing_listbox.insert(tk.END, item)
             self.ing_var.set("")
 
-    def _delete_selected(self, lb):
-        if sel := lb.curselection():
-            lb.delete(sel[0])
+    def delete_selected(self, listbox):
+        sel = listbox.curselection()
+        if sel:
+            listbox.delete(sel[0])
 
-    def _attach_photo(self):
-        path = filedialog.askopenfilename(filetypes=[("Images", "*.png *.jpg *.jpeg *.gif *.webp *.bmp")])
+    def attach_photo(self):
+        path = filedialog.askopenfilename(
+            filetypes=[("Images", "*.png *.jpg *.jpeg *.gif *.webp *.bmp")])
         if path:
-            dest = os.path.join(IMAGE_DIR, f"{uuid.uuid4().hex}{os.path.splitext(path)[1].lower()}")
+            ext = os.path.splitext(path)[1].lower()
+            dest = os.path.join(IMAGE_DIR, uuid.uuid4().hex + ext)
             shutil.copy2(path, dest)
-            self._set_photo(dest)
+            self.set_photo(dest)
 
-    def _set_photo(self, path: str):
+    def set_photo(self, path):
         self.pending_photo = path
-        self.editor_preview = self._load_tk_image(path, (220, 120))
+        self.editor_preview = self.load_tk_image(path, (220, 120))
         if self.editor_preview:
             self.photo_lbl.config(image=self.editor_preview, text="")
         else:
-            self.photo_lbl.config(image="", text=os.path.basename(path) if path else "[Step Photo Preview]")
+            if path:
+                self.photo_lbl.config(image="", text=os.path.basename(path))
+            else:
+                self.photo_lbl.config(image="", text="[Step Photo Preview]")
 
-    def _insert_step_row(self, text: str, photo: str, index=tk.END):
-        badge = " [Photo]" if photo else ""
+    def insert_step_row(self, text, photo, index=tk.END):
+        badge = ""
+        if photo:
+            badge = " [Photo]"
         preview = text.replace("\n", " ")[:42]
+
         if index == tk.END:
             self.step_photos.append(photo)
             num = self.steps_listbox.size() + 1
-            self.steps_listbox.insert(tk.END, f"Step {num}: {preview}{badge}")
+            self.steps_listbox.insert(tk.END, "Step " + str(num) + ": " + preview + badge)
         else:
             self.step_photos[index] = photo
             self.steps_listbox.delete(index)
-            self.steps_listbox.insert(index, f"Step {index + 1}: {preview}{badge}")
+            self.steps_listbox.insert(index, "Step " + str(index + 1) + ": " + preview + badge)
 
-    def _save_step(self, is_update: bool):
+    def save_step(self, is_update):
         text = self.step_text.get("1.0", tk.END).strip()
         if not text:
-            return messagebox.showwarning("Missing Text", "Enter step instructions first.")
+            messagebox.showwarning("Missing Text", "Enter step instructions first.")
+            return
+
         if is_update:
             if self.selected_step_idx is None:
-                return messagebox.showinfo("Update Step", "Select a step from the list first.")
-            self._insert_step_row(text, self.pending_photo, self.selected_step_idx)
+                messagebox.showinfo("Update Step", "Select a step from the list first.")
+                return
+            self.insert_step_row(text, self.pending_photo, self.selected_step_idx)
         else:
-            self._insert_step_row(text, self.pending_photo)
-        self._clear_step_form()
+            self.insert_step_row(text, self.pending_photo)
+        self.clear_step_form()
 
-    def _on_select_step(self, _event=None):
-        if not (sel := self.steps_listbox.curselection()):
+    def on_select_step(self, event=None):
+        sel = self.steps_listbox.curselection()
+        if not sel:
             return
-        self.selected_step_idx = sel[0]
-        raw = self.steps_listbox.get(sel[0]).split(": ", 1)[1].removesuffix(" [Photo]")
-        # Load full instruction if editing an existing recipe
-        recipe = self._get_current_recipe()
-        if recipe and sel[0] < len(recipe.get("steps", [])):
-            raw = recipe["steps"][sel[0]]["instruction"]
+        index = sel[0]
+        self.selected_step_idx = index
+
+        raw = self.steps_listbox.get(index).split(": ", 1)[1]
+        raw = remove_photo_tag(raw)
+
+        # if this recipe is saved, use the full instruction text
+        recipe = self.get_current_recipe()
+        if recipe and index < len(recipe.get("steps", [])):
+            raw = recipe["steps"][index]["instruction"]
+
         self.step_text.delete("1.0", tk.END)
         self.step_text.insert("1.0", raw)
-        self._set_photo(self.step_photos[sel[0]])
+        self.set_photo(self.step_photos[index])
 
-    def _remove_step(self):
-        if sel := self.steps_listbox.curselection():
+    def remove_step(self):
+        sel = self.steps_listbox.curselection()
+        if sel:
             del self.step_photos[sel[0]]
             self.steps_listbox.delete(sel[0])
-            self._clear_step_form()
+            self.clear_step_form()
 
-    def _move_step(self, direction: int):
-        if not (sel := self.steps_listbox.curselection()):
+    def move_step(self, direction):
+        sel = self.steps_listbox.curselection()
+        if not sel:
             return
-        i, j = sel[0], sel[0] + direction
+        i = sel[0]
+        j = i + direction
         if 0 <= j < self.steps_listbox.size():
-            item_i, item_j = self.steps_listbox.get(i), self.steps_listbox.get(j)
+            item_i = self.steps_listbox.get(i)
+            item_j = self.steps_listbox.get(j)
             self.steps_listbox.delete(i)
             self.steps_listbox.insert(i, item_j)
             self.steps_listbox.delete(j)
             self.steps_listbox.insert(j, item_i)
-            self.step_photos[i], self.step_photos[j] = self.step_photos[j], self.step_photos[i]
+
+            # swap the photos too
+            temp = self.step_photos[i]
+            self.step_photos[i] = self.step_photos[j]
+            self.step_photos[j] = temp
+
             self.steps_listbox.selection_set(j)
             self.selected_step_idx = j
 
-    def _clear_step_form(self):
+    def clear_step_form(self):
         self.selected_step_idx = None
         self.steps_listbox.selection_clear(0, tk.END)
         self.step_text.delete("1.0", tk.END)
-        self._set_photo("")
+        self.set_photo("")
 
     def save_recipe(self):
         title = self.title_var.get().strip()
@@ -485,41 +594,65 @@ class CookingRecipeOrganizerApp:
         raw_steps = list(self.steps_listbox.get(0, tk.END))
 
         if not title or not ingredients or not raw_steps:
-            return messagebox.showwarning("Missing Info", "Title, at least one ingredient, and one step are required.")
+            messagebox.showwarning("Missing Info",
+                                   "Title, at least one ingredient, and one step are required.")
+            return
 
         steps = []
-        for idx, row in enumerate(raw_steps):
-            text = row.split(": ", 1)[1].removesuffix(" [Photo]")
+        for idx in range(len(raw_steps)):
+            text = raw_steps[idx].split(": ", 1)[1]
+            text = remove_photo_tag(text)
             steps.append({"instruction": text, "photo": self.step_photos[idx]})
 
+        # make the recipe id if this is a new recipe
+        if self.current_id:
+            recipe_id = self.current_id
+        else:
+            recipe_id = uuid.uuid4().hex
+
+        tags = []
+        for t in self.tags_var.get().split(","):
+            if t.strip():
+                tags.append(t.strip())
+
+        category = self.cat_var.get().strip()
+        if not category:
+            category = "Other"
+
         record = {
-            "id": self.current_id or uuid.uuid4().hex,
+            "id": recipe_id,
             "title": title,
-            "category": self.cat_var.get().strip() or "Other",
-            "tags": [t.strip() for t in self.tags_var.get().split(",") if t.strip()],
+            "category": category,
+            "tags": tags,
             "ingredients": ingredients,
             "steps": steps,
         }
 
         if self.current_id:
-            self.recipes = [record if r["id"] == self.current_id else r for r in self.recipes]
+            new_list = []
+            for r in self.recipes:
+                if r["id"] == self.current_id:
+                    new_list.append(record)
+                else:
+                    new_list.append(r)
+            self.recipes = new_list
         else:
             self.recipes.append(record)
-            self.current_id = record["id"]
+            self.current_id = recipe_id
 
-        self._save_json()
+        self.save_json()
         self.refresh_recipe_list()
         self.meal_planner.refresh_choices()
         self.meal_planner.refresh_plans()
-        messagebox.showinfo("Saved", f"Recipe '{title}' saved!")
+        messagebox.showinfo("Saved", "Recipe '" + title + "' saved!")
         self.switch_mode("view")
 
 
-# -------------------- Integrated Weekly Meal Planner --------------------
+# ---------- weekly meal planner ----------
 
 class Database:
     def __init__(self):
-        self.conn = sqlite3.connect(DB)
+        self.conn = sqlite3.connect(DB_FILE)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript("""
@@ -534,35 +667,39 @@ class Database:
                 FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE SET NULL
             );
         """)
-        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(recipes)")}
+
+        # add the column if an older database does not have it
+        columns = []
+        for row in self.conn.execute("PRAGMA table_info(recipes)"):
+            columns.append(row["name"])
         if "source_recipe_id" not in columns:
             self.conn.execute("ALTER TABLE recipes ADD COLUMN source_recipe_id TEXT")
         self.conn.commit()
 
     def sync_from_organizer(self, organizer_recipes):
-        """Mirror Recipe Organizer records into the planner's recipe choices."""
+        # copies the recipe titles from the organizer into the planner
         active_ids = set()
         for recipe in organizer_recipes:
             source_id = str(recipe.get("id", ""))
             title = recipe.get("title", "").strip()
             if not source_id or not title:
                 continue
+
             active_ids.add(source_id)
             existing = self.conn.execute(
                 "SELECT id FROM recipes WHERE source_recipe_id=?", (source_id,)
             ).fetchone()
+
             if existing:
                 self.conn.execute(
                     "UPDATE recipes SET title=? WHERE source_recipe_id=?",
-                    (title, source_id)
-                )
+                    (title, source_id))
             else:
                 self.conn.execute(
-                    """INSERT INTO recipes(title, source_recipe_id)
-                       VALUES(?, ?)""",
-                    (title, source_id)
-                )
+                    "INSERT INTO recipes(title, source_recipe_id) VALUES(?, ?)",
+                    (title, source_id))
 
+        # delete recipes that were removed from the organizer
         imported = self.conn.execute(
             "SELECT id, source_recipe_id FROM recipes WHERE source_recipe_id IS NOT NULL"
         ).fetchall()
@@ -573,8 +710,8 @@ class Database:
 
     def recipes(self):
         return self.conn.execute(
-            "SELECT * FROM recipes WHERE source_recipe_id IS NOT NULL ORDER BY title COLLATE NOCASE"
-        ).fetchall()
+            "SELECT * FROM recipes WHERE source_recipe_id IS NOT NULL "
+            "ORDER BY title COLLATE NOCASE").fetchall()
 
     def recipe(self, rid):
         return self.conn.execute("SELECT * FROM recipes WHERE id=?", (rid,)).fetchone()
@@ -585,8 +722,8 @@ class Database:
 
     def plans(self, start, end):
         return self.conn.execute("""
-            SELECT p.*,r.title
-            FROM plans p LEFT JOIN recipes r ON r.id=p.recipe_id
+            SELECT p.*, r.title
+            FROM plans p LEFT JOIN recipes r ON r.id = p.recipe_id
             WHERE p.plan_date BETWEEN ? AND ?
             ORDER BY p.plan_date,
             CASE p.meal_type WHEN 'Breakfast' THEN 1 WHEN 'Lunch' THEN 2
@@ -595,11 +732,11 @@ class Database:
 
     def save_plan(self, day, meal, rid, notes, pid=None):
         if pid:
-            self.conn.execute("""UPDATE plans SET plan_date=?,meal_type=?,
-                recipe_id=?,notes=? WHERE id=?""", (day, meal, rid, notes, pid))
+            self.conn.execute("""UPDATE plans SET plan_date=?, meal_type=?,
+                recipe_id=?, notes=? WHERE id=?""", (day, meal, rid, notes, pid))
         else:
-            self.conn.execute("""INSERT INTO plans(plan_date,meal_type,recipe_id,notes)
-                VALUES(?,?,?,?)""", (day, meal, rid, notes))
+            self.conn.execute("""INSERT INTO plans(plan_date, meal_type, recipe_id, notes)
+                VALUES(?, ?, ?, ?)""", (day, meal, rid, notes))
         self.conn.commit()
 
     def delete_plan(self, pid):
@@ -609,10 +746,11 @@ class Database:
 
 class MealPlannerPanel(ttk.Frame):
     def __init__(self, parent, organizer):
-        super().__init__(parent)
+        ttk.Frame.__init__(self, parent)
         self.organizer = organizer
         self.db = Database()
-        self.recipe_id = self.plan_id = None
+        self.recipe_id = None
+        self.plan_id = None
         self.recipe_map = {}
         self.style_ui()
         self.build_ui()
@@ -629,60 +767,69 @@ class MealPlannerPanel(ttk.Frame):
     def build_ui(self):
         head = ttk.Frame(self, padding=18)
         head.pack(fill="x")
-        ttk.Label(head, text="📅  Weekly Meal Planner", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(
-            head, text="Plan meals using recipes saved in your Recipe Organizer."
-        ).pack(anchor="w")
+        ttk.Label(head, text="Weekly Meal Planner", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(head, text="Plan meals using recipes saved in your Recipe Organizer.").pack(anchor="w")
+
         self.plan_tab = ttk.Frame(self, padding=12)
         self.plan_tab.pack(fill="both", expand=True, padx=16, pady=(0, 16))
         self.build_plan_tab()
 
-    # Weekly planner
     def build_plan_tab(self):
+        # top bar with the week picker
         bar = ttk.Frame(self.plan_tab)
         bar.pack(fill="x", pady=(0, 9))
-        monday = date.today() - timedelta(days=date.today().weekday())
+
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
         self.week = tk.StringVar(value=monday.isoformat())
+
         ttk.Label(bar, text="Week starting (YYYY-MM-DD):").pack(side="left")
         ttk.Entry(bar, textvariable=self.week, width=14).pack(side="left", padx=7)
         ttk.Button(bar, text="Show Week", command=self.refresh_plans).pack(side="left")
         ttk.Button(bar, text="This Week", command=self.this_week).pack(side="left", padx=5)
 
+        # form for adding a meal
         form = ttk.LabelFrame(self.plan_tab, text="Schedule or edit a meal", padding=9)
         form.pack(fill="x", pady=(0, 9))
+
         self.day = tk.StringVar(value=date.today().isoformat())
         self.kind = tk.StringVar(value="Dinner")
         self.choice = tk.StringVar()
         self.notes = tk.StringVar()
-        for col, (label, var) in enumerate([
-            ("Date (YYYY-MM-DD)", self.day), ("Meal", self.kind),
-            ("Recipe", self.choice), ("Notes", self.notes)
-        ]):
-            ttk.Label(form, text=label).grid(row=0, column=col, sticky="w", padx=4)
-            if label == "Meal":
-                w = ttk.Combobox(form, textvariable=var, values=MEALS,
-                                 state="readonly", width=13)
-            elif label == "Recipe":
-                w = ttk.Combobox(form, textvariable=var, state="readonly", width=25)
-                self.recipe_combo = w
-            else:
-                w = ttk.Entry(form, textvariable=var, width=20 if col != 3 else 25)
-            w.grid(row=1, column=col, sticky="ew", padx=4)
+
+        ttk.Label(form, text="Date (YYYY-MM-DD)").grid(row=0, column=0, sticky="w", padx=4)
+        ttk.Entry(form, textvariable=self.day, width=20).grid(row=1, column=0, sticky="ew", padx=4)
+
+        ttk.Label(form, text="Meal").grid(row=0, column=1, sticky="w", padx=4)
+        ttk.Combobox(form, textvariable=self.kind, values=MEALS,
+                     state="readonly", width=13).grid(row=1, column=1, sticky="ew", padx=4)
+
+        ttk.Label(form, text="Recipe").grid(row=0, column=2, sticky="w", padx=4)
+        self.recipe_combo = ttk.Combobox(form, textvariable=self.choice,
+                                         state="readonly", width=25)
+        self.recipe_combo.grid(row=1, column=2, sticky="ew", padx=4)
+
+        ttk.Label(form, text="Notes").grid(row=0, column=3, sticky="w", padx=4)
+        ttk.Entry(form, textvariable=self.notes, width=25).grid(row=1, column=3, sticky="ew", padx=4)
+
+        for col in range(4):
             form.columnconfigure(col, weight=1)
-        self.save_plan_btn = ttk.Button(form, text="Add Meal",
-                                        style="Accent.TButton", command=self.save_plan)
+
+        self.save_plan_btn = ttk.Button(form, text="Add Meal", style="Accent.TButton",
+                                        command=self.save_plan)
         self.save_plan_btn.grid(row=1, column=4, padx=4)
 
+        # table of planned meals
         cols = ("date", "day", "meal", "recipe", "notes")
         self.plan_tree = ttk.Treeview(self.plan_tab, columns=cols, show="headings")
-        for col, label, width in [
-            ("date", "Date", 90), ("day", "Day", 85), ("meal", "Meal", 90),
-            ("recipe", "Recipe", 300), ("notes", "Notes", 300)
-        ]:
+        headings = [("date", "Date", 90), ("day", "Day", 85), ("meal", "Meal", 90),
+                    ("recipe", "Recipe", 300), ("notes", "Notes", 300)]
+        for col, label, width in headings:
             self.plan_tree.heading(col, text=label)
             self.plan_tree.column(col, width=width, anchor="w")
         self.plan_tree.pack(fill="both", expand=True)
         self.plan_tree.bind("<<TreeviewSelect>>", self.select_plan)
+
         foot = ttk.Frame(self.plan_tab)
         foot.pack(fill="x", pady=8)
         ttk.Button(foot, text="Clear Form", command=self.clear_plan).pack(side="left")
@@ -691,16 +838,24 @@ class MealPlannerPanel(ttk.Frame):
 
     def this_week(self):
         d = date.today()
-        self.week.set((d - timedelta(days=d.weekday())).isoformat())
+        monday = d - timedelta(days=d.weekday())
+        self.week.set(monday.isoformat())
         self.refresh_plans()
 
     def refresh_choices(self):
         self.db.sync_from_organizer(self.organizer.recipes)
         rows = self.db.recipes()
-        self.recipe_map = {f'{r["title"]} (#{r["id"]})': r["id"] for r in rows}
+        self.recipe_map = {}
+        for r in rows:
+            label = r["title"] + " (#" + str(r["id"]) + ")"
+            self.recipe_map[label] = r["id"]
+
         self.recipe_combo["values"] = list(self.recipe_map)
         if self.choice.get() not in self.recipe_map:
-            self.choice.set(next(iter(self.recipe_map), ""))
+            if self.recipe_map:
+                self.choice.set(list(self.recipe_map)[0])
+            else:
+                self.choice.set("")
 
     def refresh_plans(self):
         try:
@@ -708,16 +863,20 @@ class MealPlannerPanel(ttk.Frame):
         except ValueError:
             messagebox.showerror("Invalid date", "Use YYYY-MM-DD for the week start.")
             return
+
         self.week.set(start.isoformat())
         end = start + timedelta(days=6)
+
         for item in self.plan_tree.get_children():
             self.plan_tree.delete(item)
+
         for r in self.db.plans(start.isoformat(), end.isoformat()):
             d = date.fromisoformat(r["plan_date"])
+            title = r["title"]
+            if not title:
+                title = "(recipe deleted)"
             self.plan_tree.insert("", "end", iid=str(r["id"]), values=(
-                r["plan_date"], d.strftime("%A"), r["meal_type"],
-                r["title"] or "(recipe deleted)", r["notes"]
-            ))
+                r["plan_date"], d.strftime("%A"), r["meal_type"], title, r["notes"]))
         self.refresh_choices()
 
     def save_plan(self):
@@ -726,17 +885,21 @@ class MealPlannerPanel(ttk.Frame):
         except ValueError:
             messagebox.showerror("Invalid date", "Use YYYY-MM-DD for the meal date.")
             return
+
         if self.choice.get() not in self.recipe_map:
             messagebox.showwarning("Choose a recipe", "Save a recipe in Recipe Organizer first.")
             return
-        self.db.save_plan(d.isoformat(), self.kind.get(),
-                          self.recipe_map[self.choice.get()], self.notes.get().strip(),
-                          self.plan_id)
-        self.week.set((d - timedelta(days=d.weekday())).isoformat())
+
+        recipe_id = self.recipe_map[self.choice.get()]
+        self.db.save_plan(d.isoformat(), self.kind.get(), recipe_id,
+                          self.notes.get().strip(), self.plan_id)
+
+        monday = d - timedelta(days=d.weekday())
+        self.week.set(monday.isoformat())
         self.clear_plan()
         self.refresh_plans()
 
-    def select_plan(self, _event=None):
+    def select_plan(self, event=None):
         sel = self.plan_tree.selection()
         if not sel:
             return
@@ -745,8 +908,9 @@ class MealPlannerPanel(ttk.Frame):
         self.day.set(r["plan_date"])
         self.kind.set(r["meal_type"])
         self.notes.set(r["notes"] or "")
-        for label, rid in self.recipe_map.items():
-            if rid == r["recipe_id"]:
+
+        for label in self.recipe_map:
+            if self.recipe_map[label] == r["recipe_id"]:
                 self.choice.set(label)
                 break
         self.save_plan_btn.config(text="Update Meal")
@@ -775,25 +939,31 @@ class MealPlannerPanel(ttk.Frame):
         except ValueError:
             messagebox.showerror("Invalid date", "Use YYYY-MM-DD for the week start.")
             return
-        rows = self.db.plans(start.isoformat(), (start + timedelta(days=6)).isoformat())
+
+        end = start + timedelta(days=6)
+        rows = self.db.plans(start.isoformat(), end.isoformat())
+
         path = filedialog.asksaveasfilename(defaultextension=".csv",
-                    filetypes=[("CSV file", "*.csv")], title="Export weekly plan")
+                                            filetypes=[("CSV file", "*.csv")],
+                                            title="Export weekly plan")
         if not path:
             return
-        with open(path, "w", newline="", encoding="utf-8-sig") as f:
-            w = csv.writer(f)
-            w.writerow(["Date", "Meal", "Recipe", "Notes"])
-            for r in rows:
-                w.writerow([r["plan_date"], r["meal_type"], r["title"], r["notes"]])
-        messagebox.showinfo("Exported", f"Weekly plan saved to:\n{path}")
+
+        f = open(path, "w", newline="", encoding="utf-8-sig")
+        writer = csv.writer(f)
+        writer.writerow(["Date", "Meal", "Recipe", "Notes"])
+        for r in rows:
+            writer.writerow([r["plan_date"], r["meal_type"], r["title"], r["notes"]])
+        f.close()
+
+        messagebox.showinfo("Exported", "Weekly plan saved to:\n" + path)
 
     def close(self):
         self.db.conn.close()
         self.destroy()
 
 
-
 if __name__ == "__main__":
     root = tk.Tk()
-    CookingRecipeOrganizerApp(root)
+    app = CookingRecipeOrganizerApp(root)
     root.mainloop()
