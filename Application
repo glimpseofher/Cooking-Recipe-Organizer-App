@@ -286,7 +286,7 @@ class CookingRecipeOrganizerApp:
 
         # fill in the editor boxes
         self.title_var.set(recipe.get("title", ""))
-        self.cat_var.set(recipe.get("category", "Dinner"))
+        self.cat_var.set(recipe.get("category", "Breakfast"))
         self.tags_var.set(", ".join(recipe.get("tags", [])))
 
         self.ing_listbox.delete(0, tk.END)
@@ -307,7 +307,7 @@ class CookingRecipeOrganizerApp:
         self.title_var.set("")
         self.tags_var.set("")
         self.ing_var.set("")
-        self.cat_var.set("Dinner")
+        self.cat_var.set("Breakfast")
         self.ing_listbox.delete(0, tk.END)
         self.steps_listbox.delete(0, tk.END)
         self.step_photos = []
@@ -417,7 +417,7 @@ class CookingRecipeOrganizerApp:
         meta.columnconfigure(3, weight=1)
 
         self.title_var = tk.StringVar()
-        self.cat_var = tk.StringVar(value="Dinner")
+        self.cat_var = tk.StringVar(value="Breakfast")
         self.tags_var = tk.StringVar()
 
         ttk.Label(meta, text="Title:*").grid(row=0, column=0, sticky=tk.W, padx=(0, 6))
@@ -690,7 +690,7 @@ class Database:
                 "SELECT id FROM recipes WHERE source_recipe_id=?", (source_id,)
             ).fetchone()
 
-            if existing:
+            if existing: # updates an existing recipe or inserts a new one
                 self.conn.execute(
                     "UPDATE recipes SET title=? WHERE source_recipe_id=?",
                     (title, source_id))
@@ -708,7 +708,7 @@ class Database:
                 self.conn.execute("DELETE FROM recipes WHERE id=?", (row["id"],))
         self.conn.commit()
 
-    def recipes(self):
+    def recipes(self): # retrieves the imported recipes and sorts them alphabetically
         return self.conn.execute(
             "SELECT * FROM recipes WHERE source_recipe_id IS NOT NULL "
             "ORDER BY title COLLATE NOCASE").fetchall()
@@ -743,7 +743,7 @@ class Database:
         self.conn.execute("DELETE FROM plans WHERE id=?", (pid,))
         self.conn.commit()
 
-
+# ---------- meal planner panel ---------- self x 100000000000 ;-;
 class MealPlannerPanel(ttk.Frame):
     def __init__(self, parent, organizer):
         ttk.Frame.__init__(self, parent)
@@ -793,7 +793,7 @@ class MealPlannerPanel(ttk.Frame):
         form.pack(fill="x", pady=(0, 9))
 
         self.day = tk.StringVar(value=date.today().isoformat())
-        self.kind = tk.StringVar(value="Dinner")
+        self.kind = tk.StringVar(value="Breakfast")
         self.choice = tk.StringVar()
         self.notes = tk.StringVar()
 
@@ -836,7 +836,7 @@ class MealPlannerPanel(ttk.Frame):
         ttk.Button(foot, text="Delete Selected", command=self.delete_plan).pack(side="left", padx=6)
         ttk.Button(foot, text="Export Weekly Plan", command=self.export_plan).pack(side="right")
 
-    def this_week(self):
+    def this_week(self): # synchronizes the week picker to the current week and refreshes the table
         d = date.today()
         monday = d - timedelta(days=d.weekday())
         self.week.set(monday.isoformat())
@@ -883,13 +883,14 @@ class MealPlannerPanel(ttk.Frame):
         try:
             d = date.fromisoformat(self.day.get().strip())
         except ValueError:
-            messagebox.showerror("Invalid date", "Use YYYY-MM-DD for the meal date.")
+            messagebox.showerror("Invalid date", "Use YYYY-MM-DD for the meal date.") #check for valid date format
             return
 
         if self.choice.get() not in self.recipe_map:
             messagebox.showwarning("Choose a recipe", "Save a recipe in Recipe Organizer first.")
             return
 
+        # save the meal plan to the database i think :/
         recipe_id = self.recipe_map[self.choice.get()]
         self.db.save_plan(d.isoformat(), self.kind.get(), recipe_id,
                           self.notes.get().strip(), self.plan_id)
@@ -915,10 +916,11 @@ class MealPlannerPanel(ttk.Frame):
                 break
         self.save_plan_btn.config(text="Update Meal")
 
+    # resetting the form to default values
     def clear_plan(self):
         self.plan_id = None
         self.day.set(date.today().isoformat())
-        self.kind.set("Dinner")
+        self.kind.set("Breakfast")
         self.notes.set("")
         self.save_plan_btn.config(text="Add Meal")
         self.plan_tree.selection_remove(self.plan_tree.selection())
